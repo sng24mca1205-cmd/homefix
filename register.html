@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Register - Home Services</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    /* Extra style for show/hide toggle and strength text */
+    .password-container {
+      position: relative;
+    }
+    .toggle-password {
+      position: absolute;
+      right: 10px;
+      top: 12px;
+      cursor: pointer;
+      color: #4facfe;
+      font-weight: bold;
+    }
+    .strength-text {
+      font-size: 14px;
+      color: #555;
+      margin-top: -15px;
+      margin-bottom: 15px;
+    }
+  </style>
+</head>
+<body>
+  <div class="form-box">
+    <h2>Create Account</h2>
+    <form action="register.php" method="POST">
+      
+      <label>Username</label>
+      <input type="text" name="username" 
+             pattern="[A-Za-z0-9_]{3,20}" 
+             title="3-20 characters: letters, numbers, or underscores" 
+             required>
+
+      <label>Password</label>
+      <div class="password-container">
+        <input type="password" id="password" name="password" 
+               pattern="(?=.*\d)(?=.*[a-z])(?=.*[A-Z]).{8,}" 
+               title="Minimum 8 characters, include uppercase, lowercase, and number" 
+               required>
+        <span class="toggle-password" onclick="togglePassword()">Show</span>
+      </div>
+      <div id="strength-text" class="strength-text"></div>
+
+      <label>Role</label>
+      <select class="role-select" name="role" required>
+    <option value="">Select Role</option>
+    <option value="customer">Customer</option>
+    <option value="provider">Service Provider</option>
+    <!-- REMOVED: <option value="admin">Admin</option> -->
+</select>
+
+
+      <input type="submit" value="Register">
+    </form>
+    <p class="footer-text">Already have an account? <a href="login.html">Login here</a></p>
+  </div>
+
+  <script>
+    const password = document.getElementById('password');
+    const strengthText = document.getElementById('strength-text');
+
+    password.addEventListener('input', function() {
+      const val = password.value;
+      let strength = '';
+
+      if(val.length >= 8) {
+        if(/[A-Z]/.test(val) && /[a-z]/.test(val) && /\d/.test(val)) {
+          strength = 'Strong ✅';
+          strengthText.style.color = 'green';
+        } else {
+          strength = 'Moderate ⚠️ (Add uppercase, lowercase, number)';
+          strengthText.style.color = 'orange';
+        }
+      } else if(val.length > 0) {
+        strength = 'Too short ❌';
+        strengthText.style.color = 'red';
+      } else {
+        strength = '';
+      }
+      strengthText.textContent = strength;
+    });
+
+    function togglePassword() {
+      const type = password.getAttribute('type') === 'password' ? 'text' : 'password';
+      password.setAttribute('type', type);
+      document.querySelector('.toggle-password').textContent = type === 'password' ? 'Show' : 'Hide';
+    }
+  </script>
+</body>
+</html>

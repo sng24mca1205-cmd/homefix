@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Login - Home Services</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    /* Extra style for show/hide toggle */
+    .password-container {
+      position: relative;
+    }
+    .toggle-password {
+      position: absolute;
+      right: 10px;
+      top: 12px;
+      cursor: pointer;
+      color: #4facfe;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+  <div class="form-box">
+    <h2>Login</h2>
+    <form action="login.php" method="POST">
+      <label>Username</label>
+      <input type="text" name="username" required>
+
+      <label>Password</label>
+      <div class="password-container">
+        <input type="password" id="password" name="password" required>
+        <span class="toggle-password" onclick="togglePassword()">Show</span>
+      </div>
+
+      <input type="submit" value="Login">
+    </form>
+    <p class="footer-text">Don't have an account? <a href="register.html">Register here</a></p>
+  </div>
+
+  <script>
+    const password = document.getElementById('password');
+
+    function togglePassword() {
+      const type = password.getAttribute('type') === 'password' ? 'text' : 'password';
+      password.setAttribute('type', type);
+      document.querySelector('.toggle-password').textContent = type === 'password' ? 'Show' : 'Hide';
+    }
+  </script>
+</body>
+</html>
