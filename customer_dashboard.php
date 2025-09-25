@@ -4,6 +4,77 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
     header("Location: login.html");
     exit();
 }
+
+$conn = new mysqli("localhost", "root", "", "home_services");
+if ($conn->connect_error) {
+    die("Connection failed: " . $conn->connect_error);
+}
+
+// Get messages
+$msg = $_GET['msg'] ?? '';
+$error = $_GET['error'] ?? '';
+
+// Get current user data
+$user_id = $_SESSION['user_id'] ?? 1;
+$user_sql = "SELECT * FROM users WHERE id = ?";
+$user_stmt = $conn->prepare($user_sql);
+$user_stmt->bind_param("i", $user_id);
+$user_stmt->execute();
+$user_result = $user_stmt->get_result();
+$user_data = $user_result->fetch_assoc();
+
+// Get customer bookings for display
+$bookings_query = "SELECT sr.*, u.username as provider_name 
+                   FROM service_requests sr 
+                   LEFT JOIN users u ON sr.provider_id = u.id 
+                   WHERE sr.customer_id = ? 
+                   ORDER BY sr.created_at DESC";
+$stmt = $conn->prepare($bookings_query);
+$stmt->bind_param("i", $user_id);
+$stmt->execute();
+$bookings_result = $stmt->get_result();
+
+// Get customer statistics
+$total_requests = $conn->query("SELECT COUNT(*) as count FROM service_requests WHERE customer_id = $user_id")->fetch_assoc()['count'];
+$completed_services = $conn->query("SELECT COUNT(*) as count FROM service_requests WHERE customer_id = $user_id AND status IN ('Completed', 'Paid')")->fetch_assoc()['count'];
+$pending_requests = $conn->query("SELECT COUNT(*) as count FROM service_requests WHERE customer_id = $user_id AND status = 'Pending'")->fetch_assoc()['count'];
+
+// Check if amount column exists
+$amount_column_exists = false;
+$check_amount = $conn->query("SHOW COLUMNS FROM service_requests LIKE 'amount'");
+if ($check_amount->num_rows > 0) {
+    $amount_column_exists = true;
+    $total_spent = $conn->query("SELECT SUM(amount) as total FROM service_requests WHERE customer_id = $user_id AND status='Paid'")->fetch_assoc()['total'] ?? 0;
+} else {
+    $total_spent = 0;
+}
+
+// FIXED: Check if created_at and updated_at columns exist
+$created_at_exists = false;
+$updated_at_exists = false;
+$check_created = $conn->query("SHOW COLUMNS FROM users LIKE 'created_at'");
+$check_updated = $conn->query("SHOW COLUMNS FROM users LIKE 'updated_at'");
+if ($check_created->num_rows > 0) $created_at_exists = true;
+if ($check_updated->num_rows > 0) $updated_at_exists = true;
+
+// Get member since date
+$member_since = 'Unknown';
+$last_updated = 'Never';
+
+if ($created_at_exists && isset($user_data['created_at']) && $user_data['created_at']) {
+    $member_since = date('M d, Y', strtotime($user_data['created_at']));
+} else {
+    // Use first service request date if available
+    $first_request = $conn->query("SELECT created_at FROM service_requests WHERE customer_id = $user_id ORDER BY created_at ASC LIMIT 1");
+    if ($first_request && $first_request->num_rows > 0) {
+        $first_date = $first_request->fetch_assoc()['created_at'];
+        $member_since = date('M d, Y', strtotime($first_date));
+    }
+}
+
+if ($updated_at_exists && isset($user_data['updated_at']) && $user_data['updated_at']) {
+    $last_updated = date('M d, Y', strtotime($user_data['updated_at']));
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -72,6 +143,26 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
             border-radius: 25px;
         }
 
+        /* Messages */
+        .message {
+            padding: 1rem;
+            margin: 1rem 2rem;
+            border-radius: 8px;
+            font-weight: bold;
+        }
+
+        .message.success {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+
+        .message.error {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+
         /* Main Layout */
         .main-container {
             display: flex;
@@ -91,6 +182,7 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
             cursor: pointer;
             transition: all 0.3s ease;
             border-left: 3px solid transparent;
+            user-select: none;
         }
 
         .nav-item:hover,
@@ -98,11 +190,6 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
             background: #e3f0fd;
             border-left-color: #2e86de;
             color: #2e86de;
-        }
-
-        .nav-item i {
-            margin-right: 0.75rem;
-            width: 20px;
         }
 
         /* Main Content */
@@ -148,88 +235,93 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
             z-index: 1;
         }
 
-        /* Quick Actions */
-        .quick-actions {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-            gap: 1rem;
+        /* Emergency Card Full Width */
+        .emergency-section {
             margin-bottom: 2rem;
         }
 
-        .action-card {
-            background: white;
-            border-radius: 12px;
-            padding: 1.5rem;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+        .emergency-card-full {
+            background: linear-gradient(135deg, #ff6b6b, #ff5252, #e74c3c);
+            color: white;
+            border-radius: 16px;
+            padding: 2rem;
+            box-shadow: 0 8px 30px rgba(255, 107, 107, 0.3);
             transition: all 0.3s ease;
-            border: 1px solid #f0f0f0;
+            border: 1px solid rgba(255,255,255,0.2);
+            position: relative;
+            overflow: hidden;
         }
 
-        .action-card:hover {
+        .emergency-card-full::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            right: 0;
+            width: 150px;
+            height: 150px;
+            background: rgba(255,255,255,0.1);
+            border-radius: 50%;
+            transform: translate(50px, -50px);
+        }
+
+        .emergency-card-full:hover {
             transform: translateY(-5px);
-            box-shadow: 0 8px 30px rgba(0,0,0,0.12);
+            box-shadow: 0 12px 40px rgba(255, 107, 107, 0.4);
         }
 
-        .emergency-card {
-            background: linear-gradient(135deg, #ff6b6b, #ff5252);
+        .emergency-content {
+            display: grid;
+            grid-template-columns: auto 1fr auto;
+            align-items: center;
+            gap: 2rem;
+            position: relative;
+            z-index: 1;
+        }
+
+        .emergency-card-full .card-icon {
+            font-size: 3.5rem;
             color: white;
+            animation: pulse 2s infinite;
         }
 
-        .emergency-card .card-icon {
-            color: white;
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.1); }
         }
 
-        .subscribe-card {
-            background: linear-gradient(135deg, #4ecdc4, #44a08d);
-            color: white;
-        }
-
-        .subscribe-card .card-icon {
-            color: white;
-        }
-
-        .card-icon {
-            font-size: 2.5rem;
-            color: #2e86de;
-            margin-bottom: 1rem;
-        }
-
-        .card-title {
-            font-size: 1.2rem;
+        .card-info .card-title {
+            font-size: 1.5rem;
             font-weight: bold;
             margin-bottom: 0.5rem;
         }
 
-        .card-description {
-            opacity: 0.8;
-            font-size: 0.9rem;
-            margin-bottom: 1rem;
+        .card-info .card-description {
+            font-size: 1rem;
+            opacity: 0.9;
+            line-height: 1.4;
         }
 
-        .card-button {
+        .card-button-large {
             background: rgba(255,255,255,0.2);
-            color: currentColor;
-            border: none;
-            padding: 0.75rem 1.5rem;
-            border-radius: 8px;
+            color: white;
+            border: 2px solid rgba(255,255,255,0.3);
+            padding: 1rem 2rem;
+            border-radius: 10px;
             font-weight: bold;
             cursor: pointer;
             transition: all 0.3s ease;
-            width: 100%;
+            text-decoration: none;
+            display: inline-block;
+            text-align: center;
+            font-size: 1.1rem;
+            white-space: nowrap;
         }
 
-        .card-button:hover {
+        .card-button-large:hover {
             background: rgba(255,255,255,0.3);
+            border-color: rgba(255,255,255,0.5);
             transform: translateY(-2px);
-        }
-
-        .normal-card .card-button {
-            background: #2e86de;
-            color: white;
-        }
-
-        .normal-card .card-button:hover {
-            background: #1458a6;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
         }
 
         /* Content Sections */
@@ -251,26 +343,131 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
             border-bottom: 2px solid #2e86de;
         }
 
-        /* Info Box */
-        .info-box {
-            background: #e3f0fd;
-            border: 1px solid #2e86de;
-            border-radius: 8px;
-            padding: 1rem;
-            margin-bottom: 1.5rem;
-            color: #1458a6;
+        /* Hidden sections */
+        .section-content {
+            display: none;
         }
 
-        .info-box .info-title {
+        .section-content.active {
+            display: block;
+        }
+
+        /* Statistics Cards */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 1rem;
+            margin-bottom: 2rem;
+        }
+
+        .stat-card {
+            background: white;
+            border-radius: 12px;
+            padding: 1.5rem;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+            transition: all 0.3s ease;
+            border: 1px solid #f0f0f0;
+            text-align: center;
+        }
+
+        .stat-card:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 8px 30px rgba(0,0,0,0.12);
+        }
+
+        .stat-icon {
+            font-size: 2.5rem;
+            margin-bottom: 1rem;
+        }
+
+        .stat-number {
+            font-size: 2rem;
+            font-weight: bold;
+            color: #2e86de;
+            margin-bottom: 0.5rem;
+        }
+
+        .stat-label {
+            color: #666;
+            font-size: 0.9rem;
+        }
+
+        /* Profile Card */
+        .profile-card {
+            background: linear-gradient(135deg, #4facfe, #00f2fe);
+            color: white;
+            border-radius: 15px;
+            padding: 2rem;
+            margin-bottom: 2rem;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .profile-card::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            right: 0;
+            width: 100px;
+            height: 100px;
+            background: rgba(255,255,255,0.1);
+            border-radius: 50%;
+            transform: translate(30px, -30px);
+        }
+
+        .profile-avatar {
+            width: 80px;
+            height: 80px;
+            background: rgba(255,255,255,0.2);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 2rem;
+            margin-bottom: 1rem;
+        }
+
+        .profile-name {
+            font-size: 1.8rem;
             font-weight: bold;
             margin-bottom: 0.5rem;
+        }
+
+        .profile-email {
+            opacity: 0.9;
+            margin-bottom: 1rem;
+        }
+
+        .profile-stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+            gap: 1rem;
+            margin-top: 1.5rem;
+        }
+
+        .profile-stat {
+            text-align: center;
+            padding: 1rem;
+            background: rgba(255,255,255,0.1);
+            border-radius: 8px;
+        }
+
+        .profile-stat-number {
+            font-size: 1.5rem;
+            font-weight: bold;
+            margin-bottom: 0.25rem;
+        }
+
+        .profile-stat-label {
+            font-size: 0.8rem;
+            opacity: 0.8;
         }
 
         /* Services Grid */
         .services-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-            gap: 1rem;
+            grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+            gap: 1.5rem;
             margin-bottom: 2rem;
         }
 
@@ -282,6 +479,23 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
             cursor: pointer;
             transition: all 0.3s ease;
             border: 2px solid transparent;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .service-item::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: -100%;
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(90deg, transparent, rgba(46, 134, 222, 0.2), transparent);
+            transition: left 0.5s;
+        }
+
+        .service-item:hover::before {
+            left: 100%;
         }
 
         .service-item:hover {
@@ -289,16 +503,21 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
             color: white;
             transform: translateY(-3px);
             box-shadow: 0 8px 25px rgba(46, 134, 222, 0.3);
+            border-color: #2e86de;
         }
 
         .service-icon {
-            font-size: 2rem;
+            font-size: 2.5rem;
             margin-bottom: 0.5rem;
+            position: relative;
+            z-index: 1;
         }
 
         .service-name {
             font-weight: 600;
             font-size: 0.9rem;
+            position: relative;
+            z-index: 1;
         }
 
         /* Form Styling */
@@ -310,6 +529,7 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
 
         .form-group {
             margin-bottom: 1.5rem;
+            position: relative;
         }
 
         .form-group label {
@@ -317,6 +537,12 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
             margin-bottom: 0.5rem;
             font-weight: 600;
             color: #333;
+            position: relative;
+        }
+
+        .form-group label .required {
+            color: #dc3545;
+            margin-left: 3px;
         }
 
         .form-group input,
@@ -348,9 +574,10 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
             cursor: pointer;
             transition: all 0.3s ease;
             font-size: 1rem;
+            position: relative;
         }
 
-        .submit-button:hover {
+        .submit-button:hover:not(:disabled) {
             transform: translateY(-2px);
             box-shadow: 0 8px 25px rgba(46, 134, 222, 0.3);
         }
@@ -427,80 +654,24 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
             color: #721c24;
         }
 
-        /* Payment Button */
-        .pay-button {
-            background: linear-gradient(135deg, #28a745, #20c997);
+        .status-emergency {
+            background: #ff6b6b;
             color: white;
-            border: none;
-            padding: 0.5rem 1rem;
-            border-radius: 6px;
-            font-weight: bold;
-            cursor: pointer;
-            font-size: 0.8rem;
-            transition: all 0.3s ease;
         }
 
-        .pay-button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 4px 15px rgba(40, 167, 69, 0.3);
-        }
-
-        /* Chat Section */
-        .chat-container {
-            background: #f8f9fa;
-            border-radius: 12px;
-            padding: 1.5rem;
-            margin-top: 1rem;
-        }
-
-        .chat-messages {
-            background: white;
+        /* Info Box */
+        .info-box {
+            background: #e3f0fd;
+            border: 1px solid #2e86de;
             border-radius: 8px;
             padding: 1rem;
-            max-height: 200px;
-            overflow-y: auto;
-            margin-bottom: 1rem;
-            border: 1px solid #e9ecef;
+            margin-bottom: 1.5rem;
+            color: #1458a6;
         }
 
-        .chat-message {
-            margin-bottom: 1rem;
-            padding: 0.5rem;
-        }
-
-        .chat-message.agent {
-            background: #e3f0fd;
-            border-radius: 8px 8px 8px 2px;
-        }
-
-        .chat-message.user {
-            background: #2e86de;
-            color: white;
-            border-radius: 8px 8px 2px 8px;
-            margin-left: 2rem;
-        }
-
-        .chat-input-container {
-            display: flex;
-            gap: 1rem;
-        }
-
-        .chat-input {
-            flex: 1;
-            padding: 0.75rem;
-            border: 2px solid #e9ecef;
-            border-radius: 25px;
-            outline: none;
-        }
-
-        .chat-send {
-            background: #2e86de;
-            color: white;
-            border: none;
-            padding: 0.75rem 1.5rem;
-            border-radius: 25px;
-            cursor: pointer;
+        .info-box .info-title {
             font-weight: bold;
+            margin-bottom: 0.5rem;
         }
 
         /* Responsive Design */
@@ -524,11 +695,29 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
                 grid-template-columns: 1fr;
             }
 
-            .quick-actions {
-                grid-template-columns: 1fr;
+            .services-grid {
+                grid-template-columns: repeat(2, 1fr);
             }
 
-            .services-grid {
+            .emergency-content {
+                grid-template-columns: 1fr;
+                text-align: center;
+                gap: 1.5rem;
+            }
+            
+            .card-info .card-title {
+                font-size: 1.3rem;
+            }
+            
+            .card-info .card-description {
+                font-size: 0.9rem;
+            }
+
+            .stats-grid {
+                grid-template-columns: repeat(2, 1fr);
+            }
+
+            .profile-stats {
                 grid-template-columns: repeat(2, 1fr);
             }
         }
@@ -540,12 +729,12 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
                 gap: 1rem;
             }
 
-            .welcome-section {
-                padding: 1.5rem;
+            .stats-grid {
+                grid-template-columns: 1fr;
             }
 
-            .content-section {
-                padding: 1.5rem;
+            .profile-stats {
+                grid-template-columns: 1fr;
             }
         }
     </style>
@@ -555,32 +744,42 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
     <header class="app-header">
         <div class="logo">🏠 Home Fix</div>
         <div class="header-right">
-            <div class="notification-badge">3</div>
+            <div class="notification-badge">
+                <?php echo $bookings_result->num_rows; ?>
+            </div>
             <div class="user-profile">
                 <span>👤 <?php echo htmlspecialchars($_SESSION['username']); ?></span>
             </div>
         </div>
     </header>
 
+    <!-- Success/Error Messages -->
+    <?php if ($msg): ?>
+        <div class="message success">✅ <?php echo htmlspecialchars($msg); ?></div>
+    <?php endif; ?>
+    <?php if ($error): ?>
+        <div class="message error">❌ <?php echo htmlspecialchars($error); ?></div>
+    <?php endif; ?>
+
     <div class="main-container">
         <!-- Sidebar -->
         <nav class="sidebar">
-            <div class="nav-item active" onclick="showSection('dashboard')">
+            <div class="nav-item active" data-section="dashboard">
                 <span>🏠 Dashboard</span>
             </div>
-            <div class="nav-item" onclick="showSection('services')">
+            <div class="nav-item" data-section="services">
                 <span>🛠️ Services</span>
             </div>
-            <div class="nav-item" onclick="showSection('bookings')">
+            <div class="nav-item" data-section="bookings">
                 <span>📅 My Bookings</span>
             </div>
-            <div class="nav-item" onclick="showSection('profile')">
+            <div class="nav-item" data-section="profile">
                 <span>👤 Profile</span>
             </div>
-            <div class="nav-item" onclick="showSection('reviews')">
+            <div class="nav-item" data-section="reviews">
                 <span>⭐ Reviews</span>
             </div>
-            <div class="nav-item" onclick="showSection('chat')">
+            <div class="nav-item" data-section="support">
                 <span>💬 Support</span>
             </div>
             <div class="nav-item" onclick="window.location.href='logout.php'">
@@ -598,28 +797,48 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
                 </div>
             </div>
 
-            <!-- Quick Actions -->
-            <div class="quick-actions">
-                <div class="action-card emergency-card">
-                    <div class="card-icon">🚨</div>
-                    <div class="card-title">Emergency Service</div>
-                    <div class="card-description">Need urgent help? Get priority booking</div>
-                    <button class="card-button" onclick="window.location.href='emergency_service.php'">
-                        Book Emergency
-                    </button>
+            <!-- Customer Statistics -->
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <div class="stat-icon">📋</div>
+                    <div class="stat-number"><?php echo $total_requests; ?></div>
+                    <div class="stat-label">Total Requests</div>
                 </div>
-                <div class="action-card subscribe-card">
-                    <div class="card-icon">⭐</div>
-                    <div class="card-title">Premium Subscription</div>
-                    <div class="card-description">Save 20% on all services with monthly plan</div>
-                    <form method="POST" action="subscribe_service.php" style="margin:0;">
-                        <button name="subscribe" class="card-button">Subscribe Now</button>
-                    </form>
+                <div class="stat-card">
+                    <div class="stat-icon">✅</div>
+                    <div class="stat-number"><?php echo $completed_services; ?></div>
+                    <div class="stat-label">Completed Services</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon">⏳</div>
+                    <div class="stat-number"><?php echo $pending_requests; ?></div>
+                    <div class="stat-label">Pending Requests</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-icon">💰</div>
+                    <div class="stat-number">₹<?php echo number_format($total_spent); ?></div>
+                    <div class="stat-label">Total Spent</div>
                 </div>
             </div>
 
-            <!-- Dashboard Content Sections -->
-            <div id="dashboard-section" class="section-content">
+            <!-- Emergency Card Full Width -->
+            <div class="emergency-section">
+                <div class="emergency-card-full">
+                    <div class="emergency-content">
+                        <div class="card-icon">🚨</div>
+                        <div class="card-info">
+                            <div class="card-title">Emergency Service Available 24/7</div>
+                            <div class="card-description">Need urgent help? Get priority booking with immediate response. Critical repairs handled within 30 minutes.</div>
+                        </div>
+                        <div class="card-action">
+                            <a href="emergency_service.php" class="card-button-large">🚨 Book Emergency Now</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Dashboard Section -->
+            <div id="dashboard-section" class="section-content active">
                 <!-- Available Services -->
                 <div class="content-section">
                     <h2 class="section-title">🛠️ Available Services</h2>
@@ -648,7 +867,7 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
                             <div class="service-icon">❄️</div>
                             <div class="service-name">AC Repair</div>
                         </div>
-                        <div class="service-item" onclick="selectService('Cleaning')">
+                        <div class="service-item" onclick="selectService('House Cleaning')">
                             <div class="service-icon">🧹</div>
                             <div class="service-name">Cleaning</div>
                         </div>
@@ -663,19 +882,18 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
                 <div class="content-section">
                     <h2 class="section-title">📋 Request a Service</h2>
                     
-                    <!-- Payment Process Information -->
                     <div class="info-box">
                         <div class="info-title">💡 How Payment Works:</div>
                         <div>• Request service for FREE (no upfront payment)</div>
                         <div>• Service provider will accept/reject your request</div>
                         <div>• After service completion, provider will process payment</div>
-                        <div>• You'll receive payment link to complete transaction</div>
+                        <div>• You'll receive payment confirmation</div>
                     </div>
 
                     <form action="request_service.php" method="POST">
                         <div class="form-grid">
                             <div class="form-group">
-                                <label>Service Type</label>
+                                <label for="service_type">Service Type <span class="required">*</span></label>
                                 <select name="service_type" id="service_type" required>
                                     <option value="">Select service</option>
                                     <option value="Plumber">🔧 Plumber</option>
@@ -690,33 +908,73 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
                                 </select>
                             </div>
                             <div class="form-group">
-                                <label>Preferred Date & Time</label>
-                                <input type="datetime-local" name="preferred_time" required>
+                                <label for="preferred_time">Preferred Date & Time <span class="required">*</span></label>
+                                <input type="datetime-local" name="preferred_time" id="preferred_time" required>
                             </div>
                         </div>
                         <div class="form-group">
-                            <label>Description</label>
-                            <textarea name="description" rows="4" placeholder="Describe your issue in detail..." required></textarea>
+                            <label for="description">Description <span class="required">*</span></label>
+                            <textarea name="description" id="description" rows="4" placeholder="Describe your issue in detail..." required minlength="10" maxlength="500"></textarea>
                         </div>
                         <div class="form-group">
-                            <label>Contact Address</label>
-                            <textarea name="address" rows="2" placeholder="Your full address for service..." required></textarea>
+                            <label for="address">Contact Address <span class="required">*</span></label>
+                            <textarea name="address" id="address" rows="2" placeholder="Your full address for service..." required minlength="5" maxlength="200"></textarea>
                         </div>
                         <div class="form-group">
-                            <label>Contact Phone</label>
-                            <input type="tel" name="phone" placeholder="Your phone number" required>
+                            <label for="phone">Contact Phone <span class="required">*</span></label>
+                            <input type="tel" name="phone" id="phone" placeholder="Your phone number" required pattern="[0-9]{10}" minlength="10" maxlength="10">
                         </div>
                         <button type="submit" class="submit-button">🚀 Request Service (FREE)</button>
                     </form>
                 </div>
             </div>
 
+            <!-- Services Section -->
+            <div id="services-section" class="section-content">
+                <div class="content-section">
+                    <h2 class="section-title">🛠️ All Available Services</h2>
+                    <div class="services-grid">
+                        <div class="service-item" onclick="selectService('Plumber')">
+                            <div class="service-icon">🔧</div>
+                            <div class="service-name">Plumber</div>
+                        </div>
+                        <div class="service-item" onclick="selectService('Electrician')">
+                            <div class="service-icon">⚡</div>
+                            <div class="service-name">Electrician</div>
+                        </div>
+                        <div class="service-item" onclick="selectService('Painter')">
+                            <div class="service-icon">🎨</div>
+                            <div class="service-name">Painter</div>
+                        </div>
+                        <div class="service-item" onclick="selectService('Carpenter')">
+                            <div class="service-icon">🔨</div>
+                            <div class="service-name">Carpenter</div>
+                        </div>
+                        <div class="service-item" onclick="selectService('Mechanic')">
+                            <div class="service-icon">🔧</div>
+                            <div class="service-name">Mechanic</div>
+                        </div>
+                        <div class="service-item" onclick="selectService('AC Repair')">
+                            <div class="service-icon">❄️</div>
+                            <div class="service-name">AC Repair</div>
+                        </div>
+                        <div class="service-item" onclick="selectService('House Cleaning')">
+                            <div class="service-icon">🧹</div>
+                            <div class="service-name">Cleaning</div>
+                        </div>
+                        <div class="service-item" onclick="selectService('Gardening')">
+                            <div class="service-icon">🌱</div>
+                            <div class="service-name">Gardening</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <!-- Booking History Section -->
-            <div id="bookings-section" class="section-content" style="display: none;">
+            <div id="bookings-section" class="section-content">
                 <div class="content-section">
                     <h2 class="section-title">📅 My Service Requests & Bookings</h2>
                     
-                    <!-- Status Information -->
                     <div class="info-box">
                         <div class="info-title">📋 Request Status Guide:</div>
                         <div><span class="status-badge status-pending">Pending</span> - Waiting for service provider response</div>
@@ -733,45 +991,40 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
                                 <th>Date & Time</th>
                                 <th>Status</th>
                                 <th>Provider</th>
-                                <th>Action</th>
+                                <th>Amount</th>
                             </tr>
                         </thead>
                         <tbody>
                             <?php
-                            // Example bookings array (amount removed from UI only; data may still exist server-side)
-                            $bookings = isset($_SESSION['bookings']) ? $_SESSION['bookings'] : [
-                                ['service'=>'Plumber','date'=>'2025-09-21 16:00','status'=>'Completed','provider'=>'John Smith','amount'=>'₹500'],
-                                ['service'=>'Electrician','date'=>'2025-09-19 15:30','status'=>'Paid','provider'=>'Sarah Johnson','amount'=>'₹650'],
-                                ['service'=>'AC Repair','date'=>'2025-09-25 11:00','status'=>'Accepted','provider'=>'Mike Wilson','amount'=>'₹700'],
-                                ['service'=>'Painter','date'=>'2025-09-24 14:00','status'=>'Pending','provider'=>'TBD','amount'=>'TBD'],
-                                ['service'=>'Carpenter','date'=>'2025-09-22 10:00','status'=>'In Progress','provider'=>'Alex Brown','amount'=>'₹800'],
-                            ];
-                            foreach ($bookings as $b) {
-                                $statusClass = 'status-' . strtolower(str_replace(' ', '-', $b['status']));
-                                echo '<tr>
-                                    <td><strong>'.htmlspecialchars($b['service']).'</strong></td>
-                                    <td>'.htmlspecialchars($b['date']).'</td>
-                                    <td><span class="status-badge '.$statusClass.'">'.htmlspecialchars($b['status']).'</span></td>
-                                    <td>'.htmlspecialchars($b['provider']).'</td>
-                                    <td>';
-                                
-                                if ($b['status'] === 'Completed') {
-                                    echo '<form method="POST" action="make_payment.php" style="display:inline;">
-                                            <input type="hidden" name="service" value="'.htmlspecialchars($b['service']).'">
-                                            <button type="submit" class="pay-button">💳 Pay Now</button>
-                                          </form>';
-                                } elseif ($b['status'] === 'Paid') {
-                                    echo '<form method="POST" action="repeat_booking.php" style="display:inline;">
-                                            <input type="hidden" name="service" value="'.htmlspecialchars($b['service']).'">
-                                            <button type="submit" class="submit-button" style="padding:0.5rem 1rem;font-size:0.8rem;">🔄 Book Again</button>
-                                          </form>';
-                                } elseif ($b['status'] === 'Pending') {
-                                    echo '<button class="submit-button" style="padding:0.5rem 1rem;font-size:0.8rem;background:#6c757d;" disabled>⏳ Waiting</button>';
-                                } else {
-                                    echo '<button class="submit-button" style="padding:0.5rem 1rem;font-size:0.8rem;background:#6c757d;" disabled>🔄 In Process</button>';
+                            mysqli_data_seek($bookings_result, 0);
+                            
+                            if ($bookings_result->num_rows > 0) {
+                                while($booking = $bookings_result->fetch_assoc()) {
+                                    $statusClass = 'status-' . strtolower(str_replace(' ', '-', $booking['status']));
+                                    
+                                    // Handle NULL preferred_time properly
+                                    $dateDisplay = 'Not specified';
+                                    if ($booking['preferred_time'] && $booking['preferred_time'] !== '0000-00-00 00:00:00') {
+                                        $dateDisplay = date('M d, Y h:i A', strtotime($booking['preferred_time']));
+                                    } elseif ($booking['created_at']) {
+                                        $dateDisplay = date('M d, Y h:i A', strtotime($booking['created_at'])) . ' (Created)';
+                                    }
+                                    
+                                    echo "<tr>
+                                            <td><strong>".htmlspecialchars($booking['service_type'])."</strong><br>
+                                                <small>".substr(htmlspecialchars($booking['description']), 0, 50)."...</small>
+                                            </td>
+                                            <td>$dateDisplay</td>
+                                            <td><span class='status-badge $statusClass'>".htmlspecialchars($booking['status'])."</span></td>
+                                            <td>".(($booking['provider_name']) ? htmlspecialchars($booking['provider_name']) : '<em>Not assigned yet</em>')."</td>
+                                            <td>".(($booking['amount']) ? '₹'.number_format($booking['amount'], 2) : '<em>TBD</em>')."</td>
+                                        </tr>";
                                 }
-                                
-                                echo '</td></tr>';
+                            } else {
+                                echo "<tr><td colspan='5' style='text-align: center; color: #666; padding: 2rem;'>
+                                        No service requests yet.<br>
+                                        <small>Click on a service above to make your first booking!</small>
+                                      </td></tr>";
                             }
                             ?>
                         </tbody>
@@ -779,128 +1032,243 @@ if (!isset($_SESSION['loggedin']) || $_SESSION['role'] !== 'customer') {
                 </div>
             </div>
 
-            <!-- Profile Section -->
-            <div id="profile-section" class="section-content" style="display: none;">
+            <!-- FIXED: Profile Section -->
+            <div id="profile-section" class="section-content">
+                <!-- Profile Card -->
+                <div class="profile-card">
+                    <div class="profile-avatar">👤</div>
+                    <div class="profile-name"><?php echo htmlspecialchars($user_data['username']); ?></div>
+                    <div class="profile-email"><?php echo htmlspecialchars($user_data['email'] ?? 'No email provided'); ?></div>
+                    <div class="profile-stats">
+                        <div class="profile-stat">
+                            <div class="profile-stat-number"><?php echo $total_requests; ?></div>
+                            <div class="profile-stat-label">Total Services</div>
+                        </div>
+                        <div class="profile-stat">
+                            <div class="profile-stat-number"><?php echo $completed_services; ?></div>
+                            <div class="profile-stat-label">Completed</div>
+                        </div>
+                        <div class="profile-stat">
+                            <div class="profile-stat-number">₹<?php echo number_format($total_spent); ?></div>
+                            <div class="profile-stat-label">Total Spent</div>
+                        </div>
+                        <div class="profile-stat">
+                            <div class="profile-stat-number"><?php 
+                                echo $created_at_exists && isset($user_data['created_at']) && $user_data['created_at'] 
+                                     ? date('M Y', strtotime($user_data['created_at'])) 
+                                     : 'N/A'; 
+                            ?></div>
+                            <div class="profile-stat-label">Member Since</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Edit Profile Form -->
+                <!-- Edit Profile Form with Enhanced Validation -->
+<div class="content-section">
+    <h2 class="section-title">✏️ Edit Profile Information</h2>
+    <form id="profileUpdateForm" action="profile_handler.php" method="POST" novalidate>
+        <input type="hidden" name="action" value="update_profile">
+        <div class="form-grid">
+            <div class="form-group">
+                <label for="username">Username <span class="required">*</span></label>
+                <input type="text" name="username" id="profile_username" value="<?php echo htmlspecialchars($user_data['username']); ?>" required minlength="3" maxlength="50">
+            </div>
+            <div class="form-group">
+                <label for="email">Email Address <span class="required">*</span></label>
+                <input type="email" name="email" id="profile_email" value="<?php echo htmlspecialchars($user_data['email'] ?? ''); ?>" placeholder="your@email.com" required>
+            </div>
+        </div>
+        <div class="form-group">
+            <label for="phone">Phone Number <span class="required">*</span></label>
+            <input type="tel" name="phone" id="profile_phone" value="<?php echo htmlspecialchars($user_data['phone'] ?? ''); ?>" placeholder="Your 10-digit phone number" required pattern="[0-9]{10}" minlength="10" maxlength="10">
+        </div>
+        <div class="form-group">
+            <label for="address">Address</label>
+            <textarea name="address" id="profile_address" rows="3" placeholder="Your full address" maxlength="300"><?php echo htmlspecialchars($user_data['address'] ?? ''); ?></textarea>
+        </div>
+        <div class="form-group">
+            <label for="preferences">Service Preferences</label>
+            <textarea name="preferences" id="profile_preferences" rows="2" placeholder="Any special preferences or notes for service providers" maxlength="500"><?php echo htmlspecialchars($user_data['preferences'] ?? ''); ?></textarea>
+        </div>
+        <button type="submit" id="profileSubmitBtn" class="submit-button">
+            <span class="loading"><span class="spinner"></span></span>
+            <span class="text">💾 Update Profile</span>
+        </button>
+    </form>
+</div>
+ 
+
+                <!-- FIXED: Account Information -->
                 <div class="content-section">
-                    <h2 class="section-title">👤 Your Profile</h2>
-                    <form action="update_profile.php" method="POST">
-                        <div class="form-grid">
-                            <div class="form-group">
-                                <label>Name</label>
-                                <input type="text" name="name" value="<?php echo htmlspecialchars($_SESSION['username']); ?>" required>
-                            </div>
-                            <div class="form-group">
-                                <label>Email</label>
-                                <input type="email" name="email" value="<?php echo htmlspecialchars(isset($_SESSION['email']) ? $_SESSION['email'] : ''); ?>" required>
-                            </div>
+                    <h2 class="section-title">📊 Account Information</h2>
+                    <div style="background: #f8f9fa; padding: 1.5rem; border-radius: 8px;">
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; font-size: 0.9rem;">
+                            <div><strong>Account Status:</strong> <span style="color: #28a745;">✅ Active</span></div>
+                            <div><strong>Account Type:</strong> Customer</div>
+                            <div><strong>Member Since:</strong> <?php echo $member_since; ?></div>
+                            <div><strong>Last Updated:</strong> <?php echo $last_updated; ?></div>
+                            <div><strong>Total Bookings:</strong> <?php echo $total_requests; ?></div>
+                            <div><strong>Success Rate:</strong> <?php echo $total_requests > 0 ? round(($completed_services / $total_requests) * 100, 1) : 0; ?>%</div>
                         </div>
-                        <div class="form-group">
-                            <label>Phone Number</label>
-                            <input type="tel" name="phone" value="<?php echo htmlspecialchars(isset($_SESSION['phone']) ? $_SESSION['phone'] : ''); ?>" required>
-                        </div>
-                        <div class="form-group">
-                            <label>Default Address</label>
-                            <textarea name="address" rows="2" placeholder="Your default service address"><?php echo htmlspecialchars(isset($_SESSION['address']) ? $_SESSION['address'] : ''); ?></textarea>
-                        </div>
-                        <div class="form-group">
-                            <label>Preferences</label>
-                            <textarea name="preferences" rows="3" placeholder="E.g. preferred time, special instructions"><?php echo htmlspecialchars(isset($_SESSION['preferences']) ? $_SESSION['preferences'] : ''); ?></textarea>
-                        </div>
-                        <button type="submit" class="submit-button">💾 Update Profile</button>
-                    </form>
+                    </div>
                 </div>
             </div>
 
             <!-- Reviews Section -->
-            <div id="reviews-section" class="section-content" style="display: none;">
+            <div id="reviews-section" class="section-content">
                 <div class="content-section">
-                    <h2 class="section-title">⭐ Leave a Review</h2>
+                    <h2 class="section-title">⭐ Service Reviews</h2>
+                    
                     <div class="info-box">
-                        <div class="info-title">💡 Review Guidelines:</div>
-                        <div>You can only review services that have been completed and paid for.</div>
+                        <div class="info-title">💡 Review System:</div>
+                        <div>• Rate completed services from 1-5 stars</div>
+                        <div>• Help other customers make informed decisions</div>
+                        <div>• Provide feedback to improve service quality</div>
+                        <div>• Reviews are visible to service providers</div>
                     </div>
-                    <form action="submit_review.php" method="POST">
-                        <div class="form-grid">
-                            <div class="form-group">
-                                <label>Completed Service</label>
-                                <select name="review_service" required>
-                                    <option value="">Select completed service to review</option>
-                                    <option value="Electrician - Sarah Johnson">⚡ Electrician - Sarah Johnson (Sep 19)</option>
-                                    <!-- Only show completed and paid services -->
-                                </select>
-                            </div>
-                            <div class="form-group">
-                                <label>Rating</label>
-                                <select name="rating" required>
-                                    <option value="">Select rating</option>
-                                    <option value="5">⭐⭐⭐⭐⭐ 5 - Excellent</option>
-                                    <option value="4">⭐⭐⭐⭐ 4 - Good</option>
-                                    <option value="3">⭐⭐⭐ 3 - Average</option>
-                                    <option value="2">⭐⭐ 2 - Poor</option>
-                                    <option value="1">⭐ 1 - Bad</option>
-                                </select>
-                            </div>
-                        </div>
-                        <div class="form-group">
-                            <label>Feedback</label>
-                            <textarea name="feedback" rows="4" placeholder="Share your experience with the service provider..." required></textarea>
-                        </div>
-                        <button type="submit" class="submit-button">📝 Submit Review</button>
-                    </form>
+
+                    <div style="text-align: center; color: #666; padding: 2rem;">
+                        <p>Complete a service to leave your first review!</p>
+                        <small>Reviews will appear here after you rate completed services.</small>
+                    </div>
                 </div>
             </div>
 
-            <!-- Chat Section -->
-            <div id="chat-section" class="section-content" style="display: none;">
+            <!-- Support Section -->
+            <div id="support-section" class="section-content">
                 <div class="content-section">
                     <h2 class="section-title">💬 Help & Support</h2>
-                    <div class="chat-container">
-                        <div class="chat-messages">
-                            <div class="chat-message agent">
-                                <strong>🤖 Support Agent:</strong> Hi! What can we help you with today?
-                            </div>
-                            <div class="chat-message user">
-                                <strong>👤 You:</strong> My plumber request is still pending. When will it be accepted?
-                            </div>
-                            <div class="chat-message agent">
-                                <strong>🤖 Support Agent:</strong> I can see your request from earlier today. Service providers typically respond within 2-4 hours. You'll get notified once someone accepts your request.
-                            </div>
+                    
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1rem; margin-bottom: 2rem;">
+                        <div style="background: white; border-radius: 12px; padding: 1.5rem; box-shadow: 0 4px 20px rgba(0,0,0,0.08); border: 1px solid #f0f0f0; text-align: center;">
+                            <div style="font-size: 3rem; margin-bottom: 1rem; color: #2e86de;">📞</div>
+                            <div style="font-size: 1.2rem; font-weight: bold; margin-bottom: 0.5rem;">Phone Support</div>
+                            <div style="color: #666; margin-bottom: 1rem;">Get immediate help from our support team</div>
+                            <a href="tel:+919876543210" style="background: #2e86de; color: white; padding: 0.5rem 1rem; border-radius: 6px; text-decoration: none; display: inline-block;">Call Now</a>
                         </div>
-                        <form method="POST" action="send_message.php" class="chat-input-container">
-                            <input type="text" name="message" class="chat-input" placeholder="Type your message..." required>
-                            <button type="submit" class="chat-send">Send</button>
-                        </form>
+                        
+                        <div style="background: white; border-radius: 12px; padding: 1.5rem; box-shadow: 0 4px 20px rgba(0,0,0,0.08); border: 1px solid #f0f0f0; text-align: center;">
+                            <div style="font-size: 3rem; margin-bottom: 1rem; color: #2e86de;">📧</div>
+                            <div style="font-size: 1.2rem; font-weight: bold; margin-bottom: 0.5rem;">Email Support</div>
+                            <div style="color: #666; margin-bottom: 1rem;">Send us your questions via email</div>
+                            <a href="mailto:support@homefix.com" style="background: #2e86de; color: white; padding: 0.5rem 1rem; border-radius: 6px; text-decoration: none; display: inline-block;">Send Email</a>
+                        </div>
+                    </div>
+                    
+                    <!-- FAQ Section -->
+                    <div style="background: #f8f9fa; padding: 2rem; border-radius: 12px; margin-top: 2rem;">
+                        <h3 style="margin-bottom: 1rem; color: #2e86de;">❓ Frequently Asked Questions</h3>
+                        <div>
+                            <details style="margin-bottom: 1rem;">
+                                <summary style="font-weight: bold; cursor: pointer; padding: 0.5rem 0;">How do I cancel a service request?</summary>
+                                <p style="padding: 0.5rem 0; color: #666;">You can cancel pending requests by contacting our support team. Once a provider accepts your request, cancellation may involve charges.</p>
+                            </details>
+                            <details style="margin-bottom: 1rem;">
+                                <summary style="font-weight: bold; cursor: pointer; padding: 0.5rem 0;">When do I pay for services?</summary>
+                                <p style="padding: 0.5rem 0; color: #666;">Payment is collected by the service provider after the work is completed. No upfront payment required for regular bookings.</p>
+                            </details>
+                            <details style="margin-bottom: 1rem;">
+                                <summary style="font-weight: bold; cursor: pointer; padding: 0.5rem 0;">How do I track my service request?</summary>
+                                <p style="padding: 0.5rem 0; color: #666;">Check the "My Bookings" section to see real-time status updates of all your service requests.</p>
+                            </details>
+                        </div>
                     </div>
                 </div>
             </div>
         </main>
     </div>
 
+    <!-- JavaScript -->
     <script>
-        function showSection(section) {
+        // Global function to show sections
+        function showSection(sectionName) {
             // Hide all sections
-            const sections = document.querySelectorAll('.section-content');
-            sections.forEach(s => s.style.display = 'none');
+            const allSections = document.querySelectorAll('.section-content');
+            allSections.forEach(section => {
+                section.classList.remove('active');
+            });
             
-            // Show selected section
-            document.getElementById(section + '-section').style.display = 'block';
+            // Show target section
+            const targetSection = document.getElementById(sectionName + '-section');
+            if (targetSection) {
+                targetSection.classList.add('active');
+            }
             
-            // Update nav active state
-            const navItems = document.querySelectorAll('.nav-item');
-            navItems.forEach(item => item.classList.remove('active'));
-            event.target.closest('.nav-item').classList.add('active');
+            // Update navigation active state
+            const navItems = document.querySelectorAll('.nav-item[data-section]');
+            navItems.forEach(item => {
+                item.classList.remove('active');
+            });
+            
+            // Find and activate the correct nav item
+            const activeNavItem = document.querySelector(`[data-section="${sectionName}"]`);
+            if (activeNavItem) {
+                activeNavItem.classList.add('active');
+            }
         }
 
-        function selectService(service) {
-            document.getElementById('service_type').value = service;
+        // Global function to select service
+        function selectService(serviceName) {
+            // Switch to dashboard section
             showSection('dashboard');
-            document.querySelector('.nav-item[onclick="showSection(\'dashboard\')"]').classList.add('active');
+            
+            // Wait a moment for section to load
+            setTimeout(() => {
+                // Set the service in dropdown
+                const serviceDropdown = document.getElementById('service_type');
+                if (serviceDropdown) {
+                    serviceDropdown.value = serviceName;
+                }
+                
+                // Scroll to the form
+                const bookingForm = document.querySelector('#dashboard-section .content-section:last-child');
+                if (bookingForm) {
+                    bookingForm.scrollIntoView({ 
+                        behavior: 'smooth',
+                        block: 'start'
+                    });
+                }
+                
+            }, 150);
         }
 
-        // Show dashboard by default
+        // Initialize dashboard when page loads
         document.addEventListener('DOMContentLoaded', function() {
+            // Set up navigation click handlers
+            const navItems = document.querySelectorAll('.nav-item[data-section]');
+            navItems.forEach(item => {
+                item.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    const section = this.getAttribute('data-section');
+                    if (section) {
+                        showSection(section);
+                    }
+                });
+            });
+            
+            // Show dashboard by default
             showSection('dashboard');
+            
+            // Auto-hide system messages
+            const messages = document.querySelectorAll('.message');
+            messages.forEach(msg => {
+                setTimeout(() => {
+                    if (msg && msg.parentNode) {
+                        msg.style.opacity = '0';
+                        setTimeout(() => {
+                            if (msg.parentNode) {
+                                msg.remove();
+                            }
+                        }, 500);
+                    }
+                }, 5000);
+            });
         });
     </script>
 </body>
 </html>
+
+<?php
+$conn->close();
+?>
